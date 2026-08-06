@@ -1,0 +1,23 @@
+{
+  "data_dir": "../data/train",
+  "external_dir": "../data/external_test",
+  "output_dir": "../outputs/cv5_effb0_A",
+  "init_checkpoint": "../outputs/finetune_old_on_official_seed42/epoch_004.pt",
+  "model": "efficientnet_b0",
+  "image_size": 224,
+  "epochs": 4,
+  "batch_size": 32,
+  "workers": 4,
+  "threads": 4,
+  "lr": 5e-06,
+  "weight_decay": 0.0001,
+  "scheduler_epochs": 6,
+  "label_smoothing": 0.05,
+  "class_weight": "sqrt_inverse",
+  "mixup_alpha": 0.0,
+  "ema_decay": 0.999,
+  "seed": 42,
+  "phash_threshold": 4,
+  "make_splits_only": false,
+  "only_postprocess": false
+}

@@ -1,0 +1,69 @@
+{
+  "checkpoints": [
+    "../outputs/cv5_effb0_A/fold_0/best.pt",
+    "../outputs/cv5_effb0_A/fold_1/best.pt",
+    "../outputs/cv5_effb0_A/fold_2/best.pt",
+    "../outputs/cv5_effb0_A/fold_3/best.pt",
+    "../outputs/cv5_effb0_A/fold_4/best.pt"
+  ],
+  "total_model_size_mb": 77.84316062927246,
+  "elapsed_seconds": 132.75883993399475,
+  "mean_latency_ms": 100.27102714047942,
+  "peak_rss_mb": 4269.453125,
+  "metrics": {
+    "macro_f1": 0.9172313231734268,
+    "accuracy": 0.9086102719033232,
+    "confusion_matrix": [
+      [
+        387,
+        2,
+        5,
+        5
+      ],
+      [
+        8,
+        205,
+        1,
+        1
+      ],
+      [
+        4,
+        4,
+        91,
+        1
+      ],
+      [
+        89,
+        0,
+        1,
+        520
+      ]
+    ],
+    "per_class": {
+      "cloudy": {
+        "precision": 0.7930327868852443,
+        "recall": 0.9699248120300727,
+        "f1": 0.8726042841032234,
+        "support": 399
+      },
+      "rainy": {
+        "precision": 0.9715639810426494,
+        "recall": 0.9534883720930188,
+        "f1": 0.9624413145534861,
+        "support": 215
+      },
+      "snowy": {
+        "precision": 0.9285714285714192,
+        "recall": 0.9099999999999909,
+        "f1": 0.91919191919141,
+        "support": 100
+      },
+      "sunny": {
+        "precision": 0.9867172675521803,
+        "recall": 0.8524590163934412,
+        "f1": 0.9146877748455873,
+        "support": 610
+      }
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "fold_results": [
+    {
+      "fold": 0,
+      "best_epoch": 4,
+      "best_macro_f1": 0.9736539361798895
+    },
+    {
+      "fold": 1,
+      "best_epoch": 2,
+      "best_macro_f1": 0.9712982678277546
+    },
+    {
+      "fold": 2,
+      "best_epoch": 1,
+      "best_macro_f1": 0.9636242545905191
+    },
+    {
+      "fold": 3,
+      "best_epoch": 4,
+      "best_macro_f1": 0.9657768534933847
+    },
+    {
+      "fold": 4,
+      "best_epoch": 4,
+      "best_macro_f1": 0.9705259454856037
+    }
+  ],
+  "elapsed_minutes": 76.7659816941666
+}

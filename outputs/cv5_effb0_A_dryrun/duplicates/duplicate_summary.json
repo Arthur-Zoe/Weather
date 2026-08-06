@@ -1,0 +1,8 @@
+{
+  "samples": 4995,
+  "phash_threshold": 4,
+  "groups": 4761,
+  "multi_image_groups": 194,
+  "cross_label_groups": 0,
+  "near_duplicate_pairs": 285
+}

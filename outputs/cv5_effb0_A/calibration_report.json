@@ -1,0 +1,56 @@
+{
+  "search": {
+    "objective": "OOF Macro-F1",
+    "bias_range": [
+      -0.5,
+      0.5
+    ],
+    "step": 0.02,
+    "mean_zero": true,
+    "iterations": 4
+  },
+  "class_names": [
+    "cloudy",
+    "rainy",
+    "snowy",
+    "sunny"
+  ],
+  "bias": {
+    "cloudy": 0.11468742787837982,
+    "rainy": 0.2946876287460327,
+    "snowy": -0.16906246542930603,
+    "sunny": -0.2403126060962677
+  },
+  "before": {
+    "macro_f1": 0.968908366869568,
+    "accuracy": 0.9677677677677677,
+    "recall": {
+      "cloudy": 0.9637946837763516,
+      "rainy": 0.9663677130044821,
+      "snowy": 0.9702233250620322,
+      "sunny": 0.9719959266802439
+    },
+    "prediction_distribution": {
+      "cloudy": 2173,
+      "rainy": 443,
+      "snowy": 402,
+      "sunny": 1977
+    }
+  },
+  "after": {
+    "macro_f1": 0.9701492508939691,
+    "accuracy": 0.9697697697697698,
+    "recall": {
+      "cloudy": 0.9729605866177814,
+      "rainy": 0.9730941704035853,
+      "snowy": 0.9702233250620322,
+      "sunny": 0.9653767820773926
+    },
+    "prediction_distribution": {
+      "cloudy": 2202,
+      "rainy": 449,
+      "snowy": 402,
+      "sunny": 1942
+    }
+  }
+}

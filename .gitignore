@@ -30,8 +30,7 @@ datasets/
 *.h5
 
 # 训练输出
-outputs/
-output/
+
 runs/
 checkpoints/
 logs/

@@ -1,0 +1,67 @@
+{
+  "checkpoint": "results/model.pt",
+  "model_file_size_mb": 15.592340469360352,
+  "dataset": "data/external_test",
+  "benchmarks": [
+    {
+      "threads": 1,
+      "num_images": 1324,
+      "total_seconds": 31.64251367200086,
+      "seconds_per_image": 0.02389917951057467,
+      "estimated_seconds_for_1324_images": 31.64251367200086,
+      "max_rss_mb": 746.75,
+      "prediction_counts": {
+        "cloudy": 483,
+        "rainy": 212,
+        "snowy": 98,
+        "sunny": 531
+      },
+      "model_load_count": 1
+    },
+    {
+      "threads": 2,
+      "num_images": 1324,
+      "total_seconds": 25.52140272700126,
+      "seconds_per_image": 0.01927598393278041,
+      "estimated_seconds_for_1324_images": 25.52140272700126,
+      "max_rss_mb": 750.38671875,
+      "prediction_counts": {
+        "cloudy": 483,
+        "rainy": 212,
+        "snowy": 98,
+        "sunny": 531
+      },
+      "model_load_count": 1
+    },
+    {
+      "threads": 4,
+      "num_images": 1324,
+      "total_seconds": 21.46573137499945,
+      "seconds_per_image": 0.016212788047582666,
+      "estimated_seconds_for_1324_images": 21.46573137499945,
+      "max_rss_mb": 752.15625,
+      "prediction_counts": {
+        "cloudy": 483,
+        "rainy": 212,
+        "snowy": 98,
+        "sunny": 531
+      },
+      "model_load_count": 1
+    },
+    {
+      "threads": 8,
+      "num_images": 1324,
+      "total_seconds": 25.744325247000234,
+      "seconds_per_image": 0.01944435441616332,
+      "estimated_seconds_for_1324_images": 25.744325247000234,
+      "max_rss_mb": 750.65625,
+      "prediction_counts": {
+        "cloudy": 483,
+        "rainy": 212,
+        "snowy": 98,
+        "sunny": 531
+      },
+      "model_load_count": 1
+    }
+  ]
+}

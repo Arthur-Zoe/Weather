@@ -1,0 +1,66 @@
+{
+  "b0_checkpoint": "../outputs/finetune_old_on_official_seed42/epoch_004.pt",
+  "arch_checkpoint": "../outputs/arch_convnext_tiny_probe/best.pt",
+  "arch_external_macro_f1": 0.7785648209172957,
+  "b0_external_macro_f1": 0.9182888174815735,
+  "ensemble_external_macro_f1": 0.9083770779714713,
+  "ensemble_accuracy": 0.8919939577039275,
+  "elapsed_seconds": 72.01511684399884,
+  "mean_latency_ms": 54.39208220845834,
+  "metrics": {
+    "macro_f1": 0.9083770779714713,
+    "accuracy": 0.8919939577039275,
+    "confusion_matrix": [
+      [
+        388,
+        3,
+        4,
+        4
+      ],
+      [
+        13,
+        201,
+        1,
+        0
+      ],
+      [
+        1,
+        4,
+        94,
+        1
+      ],
+      [
+        109,
+        2,
+        1,
+        498
+      ]
+    ],
+    "per_class": {
+      "cloudy": {
+        "precision": 0.7592954990215249,
+        "recall": 0.9724310776942331,
+        "f1": 0.8527472527467584,
+        "support": 399
+      },
+      "rainy": {
+        "precision": 0.9571428571428526,
+        "recall": 0.9348837209302282,
+        "f1": 0.945882352940672,
+        "support": 215
+      },
+      "snowy": {
+        "precision": 0.9399999999999906,
+        "recall": 0.9399999999999906,
+        "f1": 0.9399999999994906,
+        "support": 100
+      },
+      "sunny": {
+        "precision": 0.9900596421471153,
+        "recall": 0.8163934426229494,
+        "f1": 0.8948787061989639,
+        "support": 610
+      }
+    }
+  }
+}

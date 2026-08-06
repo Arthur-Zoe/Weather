@@ -1,0 +1,8 @@
+{
+  "class_names": [
+    "cloudy",
+    "rainy",
+    "snowy",
+    "sunny"
+  ]
+}
