@@ -1,0 +1,1466 @@
+[1mdiff --git a/.gitignore b/.gitignore[m
+[1mindex 7e0bfeb..1c55237 100644[m
+[1m--- a/.gitignore[m
+[1m+++ b/.gitignore[m
+[36m@@ -18,7 +18,7 @@[m [mconda-meta/[m
+ *.pem[m
+ [m
+ # 数据集[m
+[31m-data/archive/[m
+[32m+[m[32mdata/train/[m
+ data/raw/[m
+ datasets/[m
+ [m
+[36m@@ -49,3 +49,11 @@[m [mtensorboard/[m
+ # 系统文件[m
+ .DS_Store[m
+ Thumbs.db[m
+[32m+[m
+[32m+[m[32m# 比赛数据，不上传 GitHub[m
+[32m+[m[32mdata/train/[m
+[32m+[m[32mdata/external_test/[m
+[32m+[m[32m*.zip[m
+[32m+[m
+[32m+[m[32m# 本地生成的提交目录和临时文件[m
+[32m+[m[32mresults/[m
+[1mdiff --git a/evaluate_manifest.py b/evaluate_manifest.py[m
+[1mnew file mode 100644[m
+[1mindex 0000000..b3e399e[m
+[1m--- /dev/null[m
+[1m+++ b/evaluate_manifest.py[m
+[36m@@ -0,0 +1,247 @@[m
+[32m+[m[32mimport argparse[m
+[32m+[m[32mimport csv[m
+[32m+[m[32mfrom pathlib import Path[m
+[32m+[m
+[32m+[m[32mimport torch[m
+[32m+[m[32mfrom torch.utils.data import DataLoader[m
+[32m+[m
+[32m+[m[32mfrom predict import load_checkpoint[m
+[32m+[m[32mfrom raicom_weather.data import WeatherDataset, make_eval_transform[m
+[32m+[m[32mfrom raicom_weather.metrics import classification_metrics[m
+[32m+[m[32mfrom raicom_weather.utils import resolve_device, save_json[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef parse_args():[m
+[32m+[m[32m    parser = argparse.ArgumentParser([m
+[32m+[m[32m        description=([m
+[32m+[m[32m            "Evaluate a checkpoint on an exact train/validation split "[m
+[32m+[m[32m            "recorded by train.py."[m
+[32m+[m[32m        )[m
+[32m+[m[32m    )[m
+[32m+[m[32m    parser.add_argument("--checkpoint", required=True)[m
+[32m+[m[32m    parser.add_argument("--manifest", required=True)[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--split",[m
+[32m+[m[32m        choices=["train", "val", "all"],[m
+[32m+[m[32m        default="val",[m
+[32m+[m[32m    )[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--device",[m
+[32m+[m[32m        choices=["auto", "cpu", "cuda"],[m
+[32m+[m[32m        default="auto",[m
+[32m+[m[32m    )[m
+[32m+[m[32m    parser.add_argument("--batch-size", type=int, default=64)[m
+[32m+[m[32m    parser.add_argument("--workers", type=int, default=4)[m
+[32m+[m[32m    parser.add_argument("--threads", type=int, default=4)[m
+[32m+[m[32m    parser.add_argument("--output", type=str, default=None)[m
+[32m+[m[32m    return parser.parse_args()[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef read_manifest([m
+[32m+[m[32m    manifest_path: str | Path,[m
+[32m+[m[32m    requested_split: str,[m
+[32m+[m[32m    checkpoint_class_names: list[str],[m
+[32m+[m[32m):[m
+[32m+[m[32m    manifest_path = Path(manifest_path)[m
+[32m+[m
+[32m+[m[32m    if not manifest_path.exists():[m
+[32m+[m[32m        raise FileNotFoundError([m
+[32m+[m[32m            f"Manifest does not exist: {manifest_path}"[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    samples = [][m
+[32m+[m
+[32m+[m[32m    with manifest_path.open([m
+[32m+[m[32m        "r",[m
+[32m+[m[32m        encoding="utf-8-sig",[m
+[32m+[m[32m        newline="",[m
+[32m+[m[32m    ) as file:[m
+[32m+[m[32m        reader = csv.DictReader(file)[m
+[32m+[m
+[32m+[m[32m        required_columns = {[m
+[32m+[m[32m            "split",[m
+[32m+[m[32m            "path",[m
+[32m+[m[32m            "label",[m
+[32m+[m[32m            "class_name",[m
+[32m+[m[32m        }[m
+[32m+[m[32m        missing = required_columns.difference([m
+[32m+[m[32m            reader.fieldnames or [][m
+[32m+[m[32m        )[m
+[32m+[m[32m        if missing:[m
+[32m+[m[32m            raise ValueError([m
+[32m+[m[32m                f"Manifest is missing columns: {sorted(missing)}"[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m        for row in reader:[m
+[32m+[m[32m            if ([m
+[32m+[m[32m                requested_split != "all"[m
+[32m+[m[32m                and row["split"] != requested_split[m
+[32m+[m[32m            ):[m
+[32m+[m[32m                continue[m
+[32m+[m
+[32m+[m[32m            path = Path(row["path"])[m
+[32m+[m[32m            label = int(row["label"])[m
+[32m+[m[32m            class_name = row["class_name"][m
+[32m+[m
+[32m+[m[32m            if not path.exists():[m
+[32m+[m[32m                raise FileNotFoundError([m
+[32m+[m[32m                    f"Image listed in manifest does not exist: {path}"[m
+[32m+[m[32m                )[m
+[32m+[m
+[32m+[m[32m            if not 0 <= label < len(checkpoint_class_names):[m
+[32m+[m[32m                raise ValueError([m
+[32m+[m[32m                    f"Invalid label {label} for image {path}"[m
+[32m+[m[32m                )[m
+[32m+[m
+[32m+[m[32m            expected_name = checkpoint_class_names[label][m
+[32m+[m[32m            if class_name != expected_name:[m
+[32m+[m[32m                raise ValueError([m
+[32m+[m[32m                    "Manifest class order does not match checkpoint.\n"[m
+[32m+[m[32m                    f"Image: {path}\n"[m
+[32m+[m[32m                    f"Manifest: label={label}, class={class_name}\n"[m
+[32m+[m[32m                    f"Checkpoint expects: {expected_name}"[m
+[32m+[m[32m                )[m
+[32m+[m
+[32m+[m[32m            samples.append((path, label))[m
+[32m+[m
+[32m+[m[32m    if not samples:[m
+[32m+[m[32m        raise ValueError([m
+[32m+[m[32m            f"No rows found for split={requested_split!r}."[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    return samples[m
+[32m+[m
+[32m+[m
+[32m+[m[32m@torch.inference_mode()[m
+[32m+[m[32mdef run_evaluation([m
+[32m+[m[32m    model,[m
+[32m+[m[32m    loader,[m
+[32m+[m[32m    device,[m
+[32m+[m[32m    num_classes,[m
+[32m+[m[32m):[m
+[32m+[m[32m    y_true = [][m
+[32m+[m[32m    y_pred = [][m
+[32m+[m
+[32m+[m[32m    for images, targets, _ in loader:[m
+[32m+[m[32m        images = images.to(device, non_blocking=True)[m
+[32m+[m[32m        logits = model(images)[m
+[32m+[m[32m        predictions = logits.argmax(dim=1)[m
+[32m+[m
+[32m+[m[32m        y_true.extend(targets.tolist())[m
+[32m+[m[32m        y_pred.extend(predictions.cpu().tolist())[m
+[32m+[m
+[32m+[m[32m    return classification_metrics([m
+[32m+[m[32m        y_true,[m
+[32m+[m[32m        y_pred,[m
+[32m+[m[32m        num_classes,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef print_metrics(metrics, class_names):[m
+[32m+[m[32m    print(f"Accuracy: {metrics.accuracy:.6f}")[m
+[32m+[m[32m    print(f"Macro-F1: {metrics.macro_f1:.6f}")[m
+[32m+[m[32m    print()[m
+[32m+[m[32m    print("各类别指标：")[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"{'Class':<12}"[m
+[32m+[m[32m        f"{'Precision':>12}"[m
+[32m+[m[32m        f"{'Recall':>12}"[m
+[32m+[m[32m        f"{'F1':>12}"[m
+[32m+[m[32m        f"{'Support':>10}"[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    for index, class_name in enumerate(class_names):[m
+[32m+[m[32m        print([m
+[32m+[m[32m            f"{class_name:<12}"[m
+[32m+[m[32m            f"{metrics.per_class_precision[index]:>12.6f}"[m
+[32m+[m[32m            f"{metrics.per_class_recall[index]:>12.6f}"[m
+[32m+[m[32m            f"{metrics.per_class_f1[index]:>12.6f}"[m
+[32m+[m[32m            f"{metrics.support[index]:>10d}"[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    print()[m
+[32m+[m[32m    print("混淆矩阵：行=真实类别，列=预测类别")[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"{'true/pred':<12}"[m
+[32m+[m[32m        + "".join([m
+[32m+[m[32m            f"{name:>10}"[m
+[32m+[m[32m            for name in class_names[m
+[32m+[m[32m        )[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    for row_name, row in zip([m
+[32m+[m[32m        class_names,[m
+[32m+[m[32m        metrics.confusion_matrix,[m
+[32m+[m[32m    ):[m
+[32m+[m[32m        print([m
+[32m+[m[32m            f"{row_name:<12}"[m
+[32m+[m[32m            + "".join([m
+[32m+[m[32m                f"{value:>10d}"[m
+[32m+[m[32m                for value in row[m
+[32m+[m[32m            )[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef main():[m
+[32m+[m[32m    args = parse_args()[m
+[32m+[m
+[32m+[m[32m    if args.threads > 0:[m
+[32m+[m[32m        torch.set_num_threads(args.threads)[m
+[32m+[m
+[32m+[m[32m    device = resolve_device(args.device)[m
+[32m+[m[32m    model, checkpoint = load_checkpoint([m
+[32m+[m[32m        args.checkpoint,[m
+[32m+[m[32m        device,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    class_names = list(checkpoint["class_names"])[m
+[32m+[m[32m    samples = read_manifest([m
+[32m+[m[32m        args.manifest,[m
+[32m+[m[32m        args.split,[m
+[32m+[m[32m        class_names,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    dataset = WeatherDataset([m
+[32m+[m[32m        samples,[m
+[32m+[m[32m        make_eval_transform([m
+[32m+[m[32m            int(checkpoint["image_size"])[m
+[32m+[m[32m        ),[m
+[32m+[m[32m    )[m
+[32m+[m[32m    loader = DataLoader([m
+[32m+[m[32m        dataset,[m
+[32m+[m[32m        batch_size=args.batch_size,[m
+[32m+[m[32m        shuffle=False,[m
+[32m+[m[32m        num_workers=args.workers,[m
+[32m+[m[32m        pin_memory=(device.type == "cuda"),[m
+[32m+[m[32m        persistent_workers=(args.workers > 0),[m
+[32m+[m[32m        drop_last=False,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    print(f"Device: {device}")[m
+[32m+[m[32m    print(f"Split: {args.split}")[m
+[32m+[m[32m    print(f"Images: {len(samples)}")[m
+[32m+[m
+[32m+[m[32m    metrics = run_evaluation([m
+[32m+[m[32m        model,[m
+[32m+[m[32m        loader,[m
+[32m+[m[32m        device,[m
+[32m+[m[32m        len(class_names),[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    print_metrics([m
+[32m+[m[32m        metrics,[m
+[32m+[m[32m        class_names,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    if args.output:[m
+[32m+[m[32m        output_path = Path(args.output)[m
+[32m+[m[32m        save_json([m
+[32m+[m[32m            metrics.to_dict(class_names),[m
+[32m+[m[32m            output_path,[m
+[32m+[m[32m        )[m
+[32m+[m[32m        print()[m
+[32m+[m[32m        print(f"结果已保存：{output_path}")[m
+[32m+[m
+[32m+[m
+[32m+[m[32mif __name__ == "__main__":[m
+[32m+[m[32m    main()[m
+[1mdiff --git a/raicom_weather/data.py b/raicom_weather/data.py[m
+[1mindex ede31d7..35ddf9d 100644[m
+[1m--- a/raicom_weather/data.py[m
+[1m+++ b/raicom_weather/data.py[m
+[36m@@ -1,6 +1,7 @@[m
+ from __future__ import annotations[m
+ [m
+ import csv[m
+[32m+[m[32mimport hashlib[m
+ import random[m
+ from collections import defaultdict[m
+ from pathlib import Path[m
+[36m@@ -21,6 +22,153 @@[m [mdef is_image_file(path: Path) -> bool:[m
+     return path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS[m
+ [m
+ [m
+[32m+[m[32mdef image_sha256(path: str | Path, chunk_size: int = 1024 * 1024) -> str:[m
+[32m+[m[32m    """Calculate the SHA256 digest of a file."""[m
+[32m+[m[32m    path = Path(path)[m
+[32m+[m[32m    hasher = hashlib.sha256()[m
+[32m+[m
+[32m+[m[32m    with path.open("rb") as file:[m
+[32m+[m[32m        while True:[m
+[32m+[m[32m            chunk = file.read(chunk_size)[m
+[32m+[m[32m            if not chunk:[m
+[32m+[m[32m                break[m
+[32m+[m[32m            hasher.update(chunk)[m
+[32m+[m
+[32m+[m[32m    return hasher.hexdigest()[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef group_samples_by_hash([m
+[32m+[m[32m    samples: Sequence[tuple[Path, int]],[m
+[32m+[m[32m) -> list[list[int]]:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Group sample indices by exact file content.[m
+[32m+[m
+[32m+[m[32m    Each returned list contains indices of files with the same SHA256 digest.[m
+[32m+[m[32m    A list of length 1 represents a unique image; a longer list represents[m
+[32m+[m[32m    exact duplicate files.[m
+[32m+[m[32m    """[m
+[32m+[m[32m    hash_to_indices: dict[str, list[int]] = defaultdict(list)[m
+[32m+[m
+[32m+[m[32m    for index, (path, _) in enumerate(samples):[m
+[32m+[m[32m        digest = image_sha256(path)[m
+[32m+[m[32m        hash_to_indices[digest].append(index)[m
+[32m+[m
+[32m+[m[32m    return list(hash_to_indices.values())[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef remove_conflicting_duplicate_groups([m
+[32m+[m[32m    samples: Sequence[tuple[Path, int]],[m
+[32m+[m[32m) -> tuple[list[tuple[Path, int]], list[list[int]]]:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Remove exact duplicate groups that contain more than one label.[m
+[32m+[m
+[32m+[m[32m    Returns:[m
+[32m+[m[32m        clean_samples:[m
+[32m+[m[32m            Samples excluding all images from conflicting groups.[m
+[32m+[m[32m        conflict_groups:[m
+[32m+[m[32m            Groups of indices referring to the original ``samples`` sequence.[m
+[32m+[m[32m    """[m
+[32m+[m[32m    groups = group_samples_by_hash(samples)[m
+[32m+[m[32m    conflict_groups: list[list[int]] = [][m
+[32m+[m[32m    excluded_indices: set[int] = set()[m
+[32m+[m
+[32m+[m[32m    for group in groups:[m
+[32m+[m[32m        labels = {int(samples[index][1]) for index in group}[m
+[32m+[m[32m        if len(labels) > 1:[m
+[32m+[m[32m            conflict_groups.append(group)[m
+[32m+[m[32m            excluded_indices.update(group)[m
+[32m+[m
+[32m+[m[32m    clean_samples = [[m
+[32m+[m[32m        sample[m
+[32m+[m[32m        for index, sample in enumerate(samples)[m
+[32m+[m[32m        if index not in excluded_indices[m
+[32m+[m[32m    ][m
+[32m+[m
+[32m+[m[32m    return clean_samples, conflict_groups[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef grouped_stratified_split([m
+[32m+[m[32m    samples: Sequence[tuple[Path, int]],[m
+[32m+[m[32m    val_ratio: float,[m
+[32m+[m[32m    seed: int,[m
+[32m+[m[32m) -> tuple[list[int], list[int]]:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Make a class-stratified split while keeping exact duplicates together.[m
+[32m+[m
+[32m+[m[32m    Every SHA256 group is assigned entirely to either the training split or[m
+[32m+[m[32m    the validation split. Therefore, exact duplicate images cannot leak[m
+[32m+[m[32m    across the two splits.[m
+[32m+[m[32m    """[m
+[32m+[m[32m    if not (0.0 < val_ratio < 1.0):[m
+[32m+[m[32m        raise ValueError("val_ratio must be in (0, 1).")[m
+[32m+[m
+[32m+[m[32m    duplicate_groups = group_samples_by_hash(samples)[m
+[32m+[m[32m    class_groups: dict[int, list[list[int]]] = defaultdict(list)[m
+[32m+[m
+[32m+[m[32m    for group in duplicate_groups:[m
+[32m+[m[32m        labels = {int(samples[index][1]) for index in group}[m
+[32m+[m[32m        if len(labels) != 1:[m
+[32m+[m[32m            raise ValueError([m
+[32m+[m[32m                "Found exact duplicate images with different labels. "[m
+[32m+[m[32m                "Call remove_conflicting_duplicate_groups() before splitting."[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m        label = int(samples[group[0]][1])[m
+[32m+[m[32m        class_groups[label].append(group)[m
+[32m+[m
+[32m+[m[32m    rng = random.Random(seed)[m
+[32m+[m[32m    train_indices: list[int] = [][m
+[32m+[m[32m    val_indices: list[int] = [][m
+[32m+[m
+[32m+[m[32m    for label, groups in sorted(class_groups.items()):[m
+[32m+[m[32m        groups = list(groups)[m
+[32m+[m[32m        rng.shuffle(groups)[m
+[32m+[m
+[32m+[m[32m        if len(groups) == 1:[m
+[32m+[m[32m            # A class with only one unique group cannot appear in both splits.[m
+[32m+[m[32m            train_indices.extend(groups[0])[m
+[32m+[m[32m            continue[m
+[32m+[m
+[32m+[m[32m        total_images = sum(len(group) for group in groups)[m
+[32m+[m[32m        target_val_images = max(1, int(round(total_images * val_ratio)))[m
+[32m+[m
+[32m+[m[32m        # Reserve the final group for training so the class never disappears[m
+[32m+[m[32m        # from the training split.[m
+[32m+[m[32m        candidate_groups = groups[:-1][m
+[32m+[m[32m        selected_val_groups: list[list[int]] = [][m
+[32m+[m[32m        current_val_images = 0[m
+[32m+[m
+[32m+[m[32m        for group in candidate_groups:[m
+[32m+[m[32m            if current_val_images >= target_val_images:[m
+[32m+[m[32m                break[m
+[32m+[m
+[32m+[m[32m            new_val_images = current_val_images + len(group)[m
+[32m+[m[32m            current_distance = abs(target_val_images - current_val_images)[m
+[32m+[m[32m            new_distance = abs(target_val_images - new_val_images)[m
+[32m+[m
+[32m+[m[32m            # Always select the first group. Afterwards only accept a group[m
+[32m+[m[32m            # when it keeps or improves the distance to the target.[m
+[32m+[m[32m            if not selected_val_groups or new_distance <= current_distance:[m
+[32m+[m[32m                selected_val_groups.append(group)[m
+[32m+[m[32m                current_val_images = new_val_images[m
+[32m+[m
+[32m+[m[32m        if not selected_val_groups:[m
+[32m+[m[32m            selected_val_groups.append(candidate_groups[0])[m
+[32m+[m
+[32m+[m[32m        selected_group_ids = {id(group) for group in selected_val_groups}[m
+[32m+[m
+[32m+[m[32m        for group in groups:[m
+[32m+[m[32m            if id(group) in selected_group_ids:[m
+[32m+[m[32m                val_indices.extend(group)[m
+[32m+[m[32m            else:[m
+[32m+[m[32m                train_indices.extend(group)[m
+[32m+[m
+[32m+[m[32m    rng.shuffle(train_indices)[m
+[32m+[m[32m    rng.shuffle(val_indices)[m
+[32m+[m
+[32m+[m[32m    return train_indices, val_indices[m
+[32m+[m
+[32m+[m
+ def discover_folder_dataset(data_dir: str | Path) -> tuple[list[tuple[Path, int]], list[str]]:[m
+     data_dir = Path(data_dir)[m
+     if not data_dir.exists():[m
+[36m@@ -68,6 +216,12 @@[m [mdef discover_csv_dataset([m
+ [m
+ [m
+ def stratified_split(labels: Sequence[int], val_ratio: float, seed: int) -> tuple[list[int], list[int]]:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Original label-only split retained for backward compatibility.[m
+[32m+[m
+[32m+[m[32m    New training code should use grouped_stratified_split() so that exact[m
+[32m+[m[32m    duplicate files cannot appear in both training and validation sets.[m
+[32m+[m[32m    """[m
+     if not (0.0 < val_ratio < 1.0):[m
+         raise ValueError("val_ratio must be in (0, 1) for a validation split.")[m
+     groups: dict[int, list[int]] = defaultdict(list)[m
+[1mdiff --git a/train.py b/train.py[m
+[1mindex 2241f41..9fbac43 100644[m
+[1m--- a/train.py[m
+[1m+++ b/train.py[m
+[36m@@ -1,5 +1,3 @@[m
+[31m-from __future__ import annotations[m
+[31m-[m
+ import argparse[m
+ import csv[m
+ import math[m
+[36m@@ -8,7 +6,6 @@[m [mfrom collections import Counter[m
+ from pathlib import Path[m
+ [m
+ import torch[m
+[31m-import torch.nn.functional as F[m
+ from torch import nn[m
+ from torch.optim import AdamW[m
+ from torch.optim.lr_scheduler import CosineAnnealingLR[m
+[36m@@ -18,9 +15,12 @@[m [mfrom raicom_weather.data import ([m
+     WeatherDataset,[m
+     discover_csv_dataset,[m
+     discover_folder_dataset,[m
+[32m+[m[32m    grouped_stratified_split,[m
+[32m+[m[32m    group_samples_by_hash,[m
+[32m+[m[32m    image_sha256,[m
+     make_eval_transform,[m
+     make_train_transform,[m
+[31m-    stratified_split,[m
+[32m+[m[32m    remove_conflicting_duplicate_groups,[m
+ )[m
+ from raicom_weather.metrics import classification_metrics[m
+ from raicom_weather.models import ModelEMA, build_model[m
+[36m@@ -28,61 +28,150 @@[m [mfrom raicom_weather.utils import count_trainable_parameters, resolve_device, sav[m
+ [m
+ [m
+ def parse_args() -> argparse.Namespace:[m
+[31m-    parser = argparse.ArgumentParser(description="Train a four-class weather image classifier.")[m
+[32m+[m[32m    parser = argparse.ArgumentParser([m
+[32m+[m[32m        description="Train or fine-tune a four-class weather image classifier."[m
+[32m+[m[32m    )[m
+[32m+[m
+     source = parser.add_mutually_exclusive_group(required=True)[m
+[31m-    source.add_argument("--data-dir", type=str, help="Directory containing one subfolder per class.")[m
+[31m-    source.add_argument("--csv", type=str, help="CSV file containing image path and label columns.")[m
+[31m-    parser.add_argument("--image-root", type=str, default=".", help="Root for image paths in CSV mode.")[m
+[32m+[m[32m    source.add_argument([m
+[32m+[m[32m        "--data-dir",[m
+[32m+[m[32m        type=str,[m
+[32m+[m[32m        help="Directory containing one subfolder per class.",[m
+[32m+[m[32m    )[m
+[32m+[m[32m    source.add_argument([m
+[32m+[m[32m        "--csv",[m
+[32m+[m[32m        type=str,[m
+[32m+[m[32m        help="CSV file containing image path and label columns.",[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    parser.add_argument("--image-root", type=str, default=".")[m
+     parser.add_argument("--image-col", type=str, default="filename")[m
+     parser.add_argument("--label-col", type=str, default="label")[m
+[31m-    parser.add_argument("--model", choices=["efficientnet_b0", "mobilenet_v3_large", "resnet18"], default="efficientnet_b0")[m
+[32m+[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--model",[m
+[32m+[m[32m        choices=["efficientnet_b0", "mobilenet_v3_large", "resnet18"],[m
+[32m+[m[32m        default="efficientnet_b0",[m
+[32m+[m[32m    )[m
+     parser.add_argument("--image-size", type=int, default=224)[m
+     parser.add_argument("--epochs", type=int, default=30)[m
+     parser.add_argument("--batch-size", type=int, default=32)[m
+     parser.add_argument("--workers", type=int, default=4)[m
+[31m-    parser.add_argument("--cpu-threads", type=int, default=4, help="CPU threads used when training/evaluating on CPU.")[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--cpu-threads",[m
+[32m+[m[32m        type=int,[m
+[32m+[m[32m        default=4,[m
+[32m+[m[32m        help="CPU threads used when training/evaluating on CPU.",[m
+[32m+[m[32m    )[m
+[32m+[m
+     parser.add_argument("--lr", type=float, default=3e-4)[m
+     parser.add_argument("--weight-decay", type=float, default=1e-4)[m
+[31m-    parser.add_argument("--val-ratio", type=float, default=0.20, help="Set 0 to train on all data for a fixed number of epochs.")[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--scheduler-epochs",[m
+[32m+[m[32m        type=int,[m
+[32m+[m[32m        default=None,[m
+[32m+[m[32m        help="Cosine scheduler period. Defaults to --epochs.",[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--val-ratio",[m
+[32m+[m[32m        type=float,[m
+[32m+[m[32m        default=0.20,[m
+[32m+[m[32m        help="Set 0 to train on all usable data.",[m
+[32m+[m[32m    )[m
+     parser.add_argument("--label-smoothing", type=float, default=0.10)[m
+[31m-    parser.add_argument("--class-weight", choices=["none", "inverse", "sqrt_inverse"], default="sqrt_inverse")[m
+[31m-    parser.add_argument("--mixup-alpha", type=float, default=0.0, help="0 disables mixup; 0.2 is a reasonable experiment.")[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--class-weight",[m
+[32m+[m[32m        choices=["none", "inverse", "sqrt_inverse"],[m
+[32m+[m[32m        default="sqrt_inverse",[m
+[32m+[m[32m    )[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--mixup-alpha",[m
+[32m+[m[32m        type=float,[m
+[32m+[m[32m        default=0.0,[m
+[32m+[m[32m        help="0 disables MixUp.",[m
+[32m+[m[32m    )[m
+     parser.add_argument("--ema-decay", type=float, default=0.999)[m
+     parser.add_argument("--patience", type=int, default=8)[m
+[32m+[m
+     parser.add_argument("--seed", type=int, default=42)[m
+[31m-    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")[m
+[31m-    parser.add_argument("--output-dir", type=str, default="outputs/efficientnet_b0")[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--device",[m
+[32m+[m[32m        choices=["auto", "cpu", "cuda"],[m
+[32m+[m[32m        default="auto",[m
+[32m+[m[32m    )[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--output-dir",[m
+[32m+[m[32m        type=str,[m
+[32m+[m[32m        default="outputs/efficientnet_b0",[m
+[32m+[m[32m    )[m
+[32m+[m
+     parser.add_argument("--no-pretrained", action="store_true")[m
+     parser.add_argument("--no-amp", action="store_true")[m
+[32m+[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--init-checkpoint",[m
+[32m+[m[32m        type=str,[m
+[32m+[m[32m        default=None,[m
+[32m+[m[32m        help=([m
+[32m+[m[32m            "Initialize the model from an existing project checkpoint. "[m
+[32m+[m[32m            "The checkpoint model, class count and class order must match."[m
+[32m+[m[32m        ),[m
+[32m+[m[32m    )[m
+[32m+[m[32m    parser.add_argument([m
+[32m+[m[32m        "--save-every-epoch",[m
+[32m+[m[32m        action="store_true",[m
+[32m+[m[32m        help="Save epoch_001.pt, epoch_002.pt, ... for later comparison.",[m
+[32m+[m[32m    )[m
+[32m+[m
+     return parser.parse_args()[m
+ [m
+ [m
+[31m-def compute_class_weights(labels: list[int], num_classes: int, mode: str) -> torch.Tensor | None:[m
+[32m+[m[32mdef compute_class_weights([m
+[32m+[m[32m    labels: list[int],[m
+[32m+[m[32m    num_classes: int,[m
+[32m+[m[32m    mode: str,[m
+[32m+[m[32m) -> torch.Tensor | None:[m
+     if mode == "none":[m
+         return None[m
+[32m+[m
+     counts = Counter(labels)[m
+     values = [][m
+[32m+[m
+     for class_idx in range(num_classes):[m
+         count = max(1, counts.get(class_idx, 0))[m
+[31m-        value = 1.0 / count if mode == "inverse" else 1.0 / math.sqrt(count)[m
+[32m+[m[32m        if mode == "inverse":[m
+[32m+[m[32m            value = 1.0 / count[m
+[32m+[m[32m        else:[m
+[32m+[m[32m            value = 1.0 / math.sqrt(count)[m
+         values.append(value)[m
+[32m+[m
+     weights = torch.tensor(values, dtype=torch.float32)[m
+     return weights / weights.mean()[m
+ [m
+ [m
+[31m-def mixup_batch(images: torch.Tensor, targets: torch.Tensor, alpha: float):[m
+[32m+[m[32mdef mixup_batch([m
+[32m+[m[32m    images: torch.Tensor,[m
+[32m+[m[32m    targets: torch.Tensor,[m
+[32m+[m[32m    alpha: float,[m
+[32m+[m[32m):[m
+     if alpha <= 0:[m
+         return images, targets, targets, 1.0[m
+[32m+[m
+     beta = torch.distributions.Beta(alpha, alpha)[m
+     lam = float(beta.sample().item())[m
+     permutation = torch.randperm(images.size(0), device=images.device)[m
+     mixed = lam * images + (1.0 - lam) * images[permutation][m
+[32m+[m
+     return mixed, targets, targets[permutation], lam[m
+ [m
+ [m
+ def autocast_context(device: torch.device, enabled: bool):[m
+     try:[m
+[31m-        return torch.amp.autocast(device_type=device.type, enabled=enabled)[m
+[32m+[m[32m        return torch.amp.autocast([m
+[32m+[m[32m            device_type=device.type,[m
+[32m+[m[32m            enabled=enabled,[m
+[32m+[m[32m        )[m
+     except AttributeError:[m
+         return torch.cuda.amp.autocast(enabled=enabled)[m
+ [m
+[36m@@ -94,48 +183,176 @@[m [mdef make_grad_scaler(device: torch.device, enabled: bool):[m
+         return torch.cuda.amp.GradScaler(enabled=enabled)[m
+ [m
+ [m
+[31m-def train_one_epoch(model, ema, loader, criterion, optimizer, scaler, device, amp_enabled, mixup_alpha):[m
+[32m+[m[32mdef load_torch_file(path: str | Path):[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Load checkpoints on both older and newer PyTorch versions.[m
+[32m+[m[32m    """[m
+[32m+[m[32m    try:[m
+[32m+[m[32m        return torch.load([m
+[32m+[m[32m            str(path),[m
+[32m+[m[32m            map_location="cpu",[m
+[32m+[m[32m            weights_only=False,[m
+[32m+[m[32m        )[m
+[32m+[m[32m    except TypeError:[m
+[32m+[m[32m        return torch.load(str(path), map_location="cpu")[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef initialize_from_checkpoint([m
+[32m+[m[32m    model: nn.Module,[m
+[32m+[m[32m    checkpoint_path: str | Path,[m
+[32m+[m[32m    args: argparse.Namespace,[m
+[32m+[m[32m    class_names: list[str],[m
+[32m+[m[32m) -> dict:[m
+[32m+[m[32m    checkpoint_path = Path(checkpoint_path)[m
+[32m+[m
+[32m+[m[32m    if not checkpoint_path.exists():[m
+[32m+[m[32m        raise FileNotFoundError([m
+[32m+[m[32m            f"Initial checkpoint does not exist: {checkpoint_path}"[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    checkpoint = load_torch_file(checkpoint_path)[m
+[32m+[m
+[32m+[m[32m    if not isinstance(checkpoint, dict) or "state_dict" not in checkpoint:[m
+[32m+[m[32m        raise ValueError([m
+[32m+[m[32m            "The initial checkpoint must be a project checkpoint containing "[m
+[32m+[m[32m            "a 'state_dict' field."[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    saved_model_name = checkpoint.get("model_name")[m
+[32m+[m[32m    if saved_model_name is not None and saved_model_name != args.model:[m
+[32m+[m[32m        raise ValueError([m
+[32m+[m[32m            f"Model mismatch: checkpoint uses {saved_model_name!r}, "[m
+[32m+[m[32m            f"but --model is {args.model!r}."[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    saved_num_classes = checkpoint.get("num_classes")[m
+[32m+[m[32m    if saved_num_classes is not None and int(saved_num_classes) != len(class_names):[m
+[32m+[m[32m        raise ValueError([m
+[32m+[m[32m            f"Class-count mismatch: checkpoint has {saved_num_classes}, "[m
+[32m+[m[32m            f"but current data has {len(class_names)}."[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    saved_class_names = checkpoint.get("class_names")[m
+[32m+[m[32m    if saved_class_names is not None:[m
+[32m+[m[32m        saved_class_names = list(saved_class_names)[m
+[32m+[m[32m        if saved_class_names != list(class_names):[m
+[32m+[m[32m            raise ValueError([m
+[32m+[m[32m                "Class-order mismatch.\n"[m
+[32m+[m[32m                f"Checkpoint: {saved_class_names}\n"[m
+[32m+[m[32m                f"Current data: {class_names}"[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m    saved_image_size = checkpoint.get("image_size")[m
+[32m+[m[32m    if saved_image_size is not None and int(saved_image_size) != args.image_size:[m
+[32m+[m[32m        print([m
+[32m+[m[32m            f"[WARNING] Checkpoint image_size={saved_image_size}, "[m
+[32m+[m[32m            f"current --image-size={args.image_size}."[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    model.load_state_dict(checkpoint["state_dict"], strict=True)[m
+[32m+[m
+[32m+[m[32m    print(f"Initialized model from: {checkpoint_path}")[m
+[32m+[m[32m    if checkpoint.get("epoch") is not None:[m
+[32m+[m[32m        print(f"Source checkpoint epoch: {checkpoint['epoch']}")[m
+[32m+[m[32m    if checkpoint.get("macro_f1") is not None:[m
+[32m+[m[32m        print(f"Source checkpoint macro-F1: {checkpoint['macro_f1']}")[m
+[32m+[m
+[32m+[m[32m    return checkpoint[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef train_one_epoch([m
+[32m+[m[32m    model,[m
+[32m+[m[32m    ema,[m
+[32m+[m[32m    loader,[m
+[32m+[m[32m    criterion,[m
+[32m+[m[32m    optimizer,[m
+[32m+[m[32m    scaler,[m
+[32m+[m[32m    device,[m
+[32m+[m[32m    amp_enabled,[m
+[32m+[m[32m    mixup_alpha,[m
+[32m+[m[32m):[m
+     model.train()[m
+[31m-    running_loss, seen = 0.0, 0[m
+[32m+[m[32m    running_loss = 0.0[m
+[32m+[m[32m    seen = 0[m
+[32m+[m
+     for images, targets, _ in loader:[m
+         images = images.to(device, non_blocking=True)[m
+         targets = targets.to(device, non_blocking=True)[m
+[31m-        images, targets_a, targets_b, lam = mixup_batch(images, targets, mixup_alpha)[m
+[32m+[m
+[32m+[m[32m        images, targets_a, targets_b, lam = mixup_batch([m
+[32m+[m[32m            images,[m
+[32m+[m[32m            targets,[m
+[32m+[m[32m            mixup_alpha,[m
+[32m+[m[32m        )[m
+[32m+[m
+         optimizer.zero_grad(set_to_none=True)[m
+[32m+[m
+         with autocast_context(device, amp_enabled):[m
+             logits = model(images)[m
+[31m-            loss = lam * criterion(logits, targets_a) + (1.0 - lam) * criterion(logits, targets_b)[m
+[32m+[m[32m            loss = ([m
+[32m+[m[32m                lam * criterion(logits, targets_a)[m
+[32m+[m[32m                + (1.0 - lam) * criterion(logits, targets_b)[m
+[32m+[m[32m            )[m
+[32m+[m
+         scaler.scale(loss).backward()[m
+         scaler.step(optimizer)[m
+         scaler.update()[m
+         ema.update(model)[m
+[32m+[m
+         batch_size = images.size(0)[m
+         running_loss += float(loss.item()) * batch_size[m
+         seen += batch_size[m
+[32m+[m
+     return running_loss / max(1, seen)[m
+ [m
+ [m
+ @torch.inference_mode()[m
+[31m-def evaluate(model, loader, criterion, device, amp_enabled, num_classes):[m
+[32m+[m[32mdef evaluate([m
+[32m+[m[32m    model,[m
+[32m+[m[32m    loader,[m
+[32m+[m[32m    criterion,[m
+[32m+[m[32m    device,[m
+[32m+[m[32m    amp_enabled,[m
+[32m+[m[32m    num_classes,[m
+[32m+[m[32m):[m
+     model.eval()[m
+[31m-    running_loss, seen = 0.0, 0[m
+[31m-    y_true, y_pred = [], [][m
+[32m+[m[32m    running_loss = 0.0[m
+[32m+[m[32m    seen = 0[m
+[32m+[m[32m    y_true = [][m
+[32m+[m[32m    y_pred = [][m
+[32m+[m
+     for images, targets, _ in loader:[m
+         images = images.to(device, non_blocking=True)[m
+         targets = targets.to(device, non_blocking=True)[m
+[32m+[m
+         with autocast_context(device, amp_enabled):[m
+             logits = model(images)[m
+             loss = criterion(logits, targets)[m
+[32m+[m
+         predictions = logits.argmax(dim=1)[m
+[32m+[m
+         y_true.extend(targets.cpu().tolist())[m
+         y_pred.extend(predictions.cpu().tolist())[m
+[32m+[m
+         batch_size = images.size(0)[m
+         running_loss += float(loss.item()) * batch_size[m
+         seen += batch_size[m
+[31m-    return running_loss / max(1, seen), classification_metrics(y_true, y_pred, num_classes)[m
+[32m+[m
+[32m+[m[32m    metrics = classification_metrics([m
+[32m+[m[32m        y_true,[m
+[32m+[m[32m        y_pred,[m
+[32m+[m[32m        num_classes,[m
+[32m+[m[32m    )[m
+[32m+[m[32m    return running_loss / max(1, seen), metrics[m
+ [m
+ [m
+[31m-def make_loader(dataset, batch_size, workers, shuffle, device):[m
+[32m+[m[32mdef make_loader([m
+[32m+[m[32m    dataset,[m
+[32m+[m[32m    batch_size,[m
+[32m+[m[32m    workers,[m
+[32m+[m[32m    shuffle,[m
+[32m+[m[32m    device,[m
+[32m+[m[32m):[m
+     return DataLoader([m
+         dataset,[m
+         batch_size=batch_size,[m
+[36m@@ -147,120 +364,571 @@[m [mdef make_loader(dataset, batch_size, workers, shuffle, device):[m
+     )[m
+ [m
+ [m
+[31m-def save_checkpoint(path, model, args, class_names, epoch, metric=None):[m
+[32m+[m[32mdef save_checkpoint([m
+[32m+[m[32m    path,[m
+[32m+[m[32m    model,[m
+[32m+[m[32m    args,[m
+[32m+[m[32m    class_names,[m
+[32m+[m[32m    epoch,[m
+[32m+[m[32m    metric=None,[m
+[32m+[m[32m):[m
+     checkpoint = {[m
+[31m-        "format_version": 1,[m
+[32m+[m[32m        "format_version": 2,[m
+         "model_name": args.model,[m
+         "num_classes": len(class_names),[m
+[31m-        "class_names": class_names,[m
+[32m+[m[32m        "class_names": list(class_names),[m
+         "image_size": args.image_size,[m
+         "epoch": epoch,[m
+         "macro_f1": None if metric is None else metric.macro_f1,[m
+         "state_dict": model.state_dict(),[m
+[32m+[m[32m        "init_checkpoint": args.init_checkpoint,[m
+     }[m
+     torch.save(checkpoint, path)[m
+ [m
+ [m
+[32m+[m[32mdef print_duplicate_summary(samples):[m
+[32m+[m[32m    groups = group_samples_by_hash(samples)[m
+[32m+[m[32m    duplicate_groups = [[m
+[32m+[m[32m        group[m
+[32m+[m[32m        for group in groups[m
+[32m+[m[32m        if len(group) > 1[m
+[32m+[m[32m    ][m
+[32m+[m[32m    duplicate_images = sum([m
+[32m+[m[32m        len(group)[m
+[32m+[m[32m        for group in duplicate_groups[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    print(f"Unique image contents: {len(groups)}")[m
+[32m+[m[32m    print(f"Exact duplicate groups: {len(duplicate_groups)}")[m
+[32m+[m[32m    print(f"Images inside duplicate groups: {duplicate_images}")[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef verify_no_duplicate_leakage([m
+[32m+[m[32m    train_samples,[m
+[32m+[m[32m    val_samples,[m
+[32m+[m[32m):[m
+[32m+[m[32m    combined_samples = list(train_samples) + list(val_samples)[m
+[32m+[m[32m    split_boundary = len(train_samples)[m
+[32m+[m
+[32m+[m[32m    for group in group_samples_by_hash(combined_samples):[m
+[32m+[m[32m        in_train = any([m
+[32m+[m[32m            index < split_boundary[m
+[32m+[m[32m            for index in group[m
+[32m+[m[32m        )[m
+[32m+[m[32m        in_val = any([m
+[32m+[m[32m            index >= split_boundary[m
+[32m+[m[32m            for index in group[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m        if in_train and in_val:[m
+[32m+[m[32m            leaked_paths = [[m
+[32m+[m[32m                str(combined_samples[index][0])[m
+[32m+[m[32m                for index in group[m
+[32m+[m[32m            ][m
+[32m+[m[32m            raise RuntimeError([m
+[32m+[m[32m                "Duplicate leakage detected between training and "[m
+[32m+[m[32m                "validation splits:\n"[m
+[32m+[m[32m                + "\n".join(leaked_paths)[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef save_split_manifest([m
+[32m+[m[32m    output_path: Path,[m
+[32m+[m[32m    train_samples,[m
+[32m+[m[32m    val_samples,[m
+[32m+[m[32m    class_names,[m
+[32m+[m[32m):[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Save the exact split so every checkpoint can be evaluated on the same[m
+[32m+[m[32m    validation images.[m
+[32m+[m[32m    """[m
+[32m+[m[32m    output_path.parent.mkdir(parents=True, exist_ok=True)[m
+[32m+[m
+[32m+[m[32m    with output_path.open([m
+[32m+[m[32m        "w",[m
+[32m+[m[32m        encoding="utf-8-sig",[m
+[32m+[m[32m        newline="",[m
+[32m+[m[32m    ) as file:[m
+[32m+[m[32m        writer = csv.DictWriter([m
+[32m+[m[32m            file,[m
+[32m+[m[32m            fieldnames=[[m
+[32m+[m[32m                "split",[m
+[32m+[m[32m                "path",[m
+[32m+[m[32m                "label",[m
+[32m+[m[32m                "class_name",[m
+[32m+[m[32m                "sha256",[m
+[32m+[m[32m            ],[m
+[32m+[m[32m        )[m
+[32m+[m[32m        writer.writeheader()[m
+[32m+[m
+[32m+[m[32m        for split_name, samples in ([m
+[32m+[m[32m            ("train", train_samples),[m
+[32m+[m[32m            ("val", val_samples),[m
+[32m+[m[32m        ):[m
+[32m+[m[32m            for path, label in samples:[m
+[32m+[m[32m                writer.writerow([m
+[32m+[m[32m                    {[m
+[32m+[m[32m                        "split": split_name,[m
+[32m+[m[32m                        "path": str(path),[m
+[32m+[m[32m                        "label": int(label),[m
+[32m+[m[32m                        "class_name": class_names[int(label)],[m
+[32m+[m[32m                        "sha256": image_sha256(path),[m
+[32m+[m[32m                    }[m
+[32m+[m[32m                )[m
+[32m+[m
+[32m+[m
+ def main() -> None:[m
+     args = parse_args()[m
+     seed_everything(args.seed)[m
+[32m+[m
+[32m+[m[32m    if args.epochs <= 0:[m
+[32m+[m[32m        raise ValueError("--epochs must be greater than 0.")[m
+[32m+[m
+[32m+[m[32m    if args.scheduler_epochs is not None and args.scheduler_epochs <= 0:[m
+[32m+[m[32m        raise ValueError("--scheduler-epochs must be greater than 0.")[m
+[32m+[m
+     device = resolve_device(args.device)[m
+[32m+[m
+     if device.type == "cpu" and args.cpu_threads > 0:[m
+         torch.set_num_threads(args.cpu_threads)[m
+[32m+[m
+     output_dir = Path(args.output_dir)[m
+     output_dir.mkdir(parents=True, exist_ok=True)[m
+ [m
+     if args.csv:[m
+[31m-        samples, class_names = discover_csv_dataset(args.csv, args.image_root, args.image_col, args.label_col)[m
+[32m+[m[32m        samples, class_names = discover_csv_dataset([m
+[32m+[m[32m            args.csv,[m
+[32m+[m[32m            args.image_root,[m
+[32m+[m[32m            args.image_col,[m
+[32m+[m[32m            args.label_col,[m
+[32m+[m[32m        )[m
+     else:[m
+[31m-        samples, class_names = discover_folder_dataset(args.data_dir)[m
+[32m+[m[32m        samples, class_names = discover_folder_dataset([m
+[32m+[m[32m            args.data_dir[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    raw_samples = list(samples)[m
+[32m+[m[32m    samples, conflict_groups = remove_conflicting_duplicate_groups([m
+[32m+[m[32m        raw_samples[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    if conflict_groups:[m
+[32m+[m[32m        removed_count = sum([m
+[32m+[m[32m            len(group)[m
+[32m+[m[32m            for group in conflict_groups[m
+[32m+[m[32m        )[m
+[32m+[m[32m        print([m
+[32m+[m[32m            f"[WARNING] Removed {removed_count} image(s) from "[m
+[32m+[m[32m            f"{len(conflict_groups)} conflicting exact-duplicate group(s)."[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m        for group_number, group in enumerate([m
+[32m+[m[32m            conflict_groups,[m
+[32m+[m[32m            start=1,[m
+[32m+[m[32m        ):[m
+[32m+[m[32m            print([m
+[32m+[m[32m                f"Conflicting duplicate group {group_number}:"[m
+[32m+[m[32m            )[m
+[32m+[m[32m            for index in group:[m
+[32m+[m[32m                path, label = raw_samples[index][m
+[32m+[m[32m                print([m
+[32m+[m[32m                    f"  {path} -> {class_names[label]}"[m
+[32m+[m[32m                )[m
+ [m
+     if len(class_names) != 4:[m
+[31m-        print(f"[WARNING] The official task has four classes, but this dataset has {len(class_names)} classes: {class_names}")[m
+[31m-    labels = [label for _, label in samples][m
+[32m+[m[32m        print([m
+[32m+[m[32m            "[WARNING] The official task has four classes, "[m
+[32m+[m[32m            f"but this dataset has {len(class_names)} classes: "[m
+[32m+[m[32m            f"{class_names}"[m
+[32m+[m[32m        )[m
+[32m+[m
+     print(f"Device: {device}")[m
+     print(f"Classes ({len(class_names)}): {class_names}")[m
+[31m-    print(f"Images: {len(samples)}")[m
+[32m+[m[32m    print(f"Raw images: {len(raw_samples)}")[m
+[32m+[m[32m    print(f"Usable images: {len(samples)}")[m
+[32m+[m[32m    print_duplicate_summary(samples)[m
+ [m
+     if args.val_ratio > 0:[m
+[31m-        train_indices, val_indices = stratified_split(labels, args.val_ratio, args.seed)[m
+[31m-        train_samples = [samples[i] for i in train_indices][m
+[31m-        val_samples = [samples[i] for i in val_indices][m
+[32m+[m[32m        train_indices, val_indices = grouped_stratified_split([m
+[32m+[m[32m            samples,[m
+[32m+[m[32m            args.val_ratio,[m
+[32m+[m[32m            args.seed,[m
+[32m+[m[32m        )[m
+[32m+[m[32m        train_samples = [[m
+[32m+[m[32m            samples[index][m
+[32m+[m[32m            for index in train_indices[m
+[32m+[m[32m        ][m
+[32m+[m[32m        val_samples = [[m
+[32m+[m[32m            samples[index][m
+[32m+[m[32m            for index in val_indices[m
+[32m+[m[32m        ][m
+[32m+[m
+[32m+[m[32m        verify_no_duplicate_leakage([m
+[32m+[m[32m            train_samples,[m
+[32m+[m[32m            val_samples,[m
+[32m+[m[32m        )[m
+[32m+[m[32m        print("Duplicate leakage check: passed")[m
+     else:[m
+[31m-        train_samples, val_samples = samples, [][m
+[32m+[m[32m        train_samples = list(samples)[m
+[32m+[m[32m        val_samples = [][m
+[32m+[m
+[32m+[m[32m    save_split_manifest([m
+[32m+[m[32m        output_dir / "split_manifest.csv",[m
+[32m+[m[32m        train_samples,[m
+[32m+[m[32m        val_samples,[m
+[32m+[m[32m        class_names,[m
+[32m+[m[32m    )[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"Split manifest: {output_dir / 'split_manifest.csv'}"[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    train_dataset = WeatherDataset([m
+[32m+[m[32m        train_samples,[m
+[32m+[m[32m        make_train_transform(args.image_size),[m
+[32m+[m[32m    )[m
+[32m+[m[32m    train_loader = make_loader([m
+[32m+[m[32m        train_dataset,[m
+[32m+[m[32m        args.batch_size,[m
+[32m+[m[32m        args.workers,[m
+[32m+[m[32m        True,[m
+[32m+[m[32m        device,[m
+[32m+[m[32m    )[m
+ [m
+[31m-    train_dataset = WeatherDataset(train_samples, make_train_transform(args.image_size))[m
+[31m-    train_loader = make_loader(train_dataset, args.batch_size, args.workers, True, device)[m
+     val_loader = None[m
+     if val_samples:[m
+[31m-        val_dataset = WeatherDataset(val_samples, make_eval_transform(args.image_size))[m
+[31m-        val_loader = make_loader(val_dataset, args.batch_size, args.workers, False, device)[m
+[31m-[m
+[31m-    model = build_model(args.model, len(class_names), pretrained=not args.no_pretrained).to(device)[m
+[31m-    ema = ModelEMA(model, decay=args.ema_decay)[m
+[31m-    optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)[m
+[31m-    scheduler = CosineAnnealingLR(optimizer, T_max=max(1, args.epochs), eta_min=args.lr * 0.01)[m
+[31m-    class_weights = compute_class_weights([label for _, label in train_samples], len(class_names), args.class_weight)[m
+[32m+[m[32m        val_dataset = WeatherDataset([m
+[32m+[m[32m            val_samples,[m
+[32m+[m[32m            make_eval_transform(args.image_size),[m
+[32m+[m[32m        )[m
+[32m+[m[32m        val_loader = make_loader([m
+[32m+[m[32m            val_dataset,[m
+[32m+[m[32m            args.batch_size,[m
+[32m+[m[32m            args.workers,[m
+[32m+[m[32m            False,[m
+[32m+[m[32m            device,[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    model = build_model([m
+[32m+[m[32m        args.model,[m
+[32m+[m[32m        len(class_names),[m
+[32m+[m[32m        pretrained=([m
+[32m+[m[32m            not args.no_pretrained[m
+[32m+[m[32m            and args.init_checkpoint is None[m
+[32m+[m[32m        ),[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    if args.init_checkpoint is not None:[m
+[32m+[m[32m        initialize_from_checkpoint([m
+[32m+[m[32m            model,[m
+[32m+[m[32m            args.init_checkpoint,[m
+[32m+[m[32m            args,[m
+[32m+[m[32m            class_names,[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    model = model.to(device)[m
+[32m+[m
+[32m+[m[32m    # EMA must be created after checkpoint initialization so its starting[m
+[32m+[m[32m    # weights are exactly the same as the old model.[m
+[32m+[m[32m    ema = ModelEMA([m
+[32m+[m[32m        model,[m
+[32m+[m[32m        decay=args.ema_decay,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    optimizer = AdamW([m
+[32m+[m[32m        model.parameters(),[m
+[32m+[m[32m        lr=args.lr,[m
+[32m+[m[32m        weight_decay=args.weight_decay,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    scheduler_epochs = ([m
+[32m+[m[32m        args.scheduler_epochs[m
+[32m+[m[32m        if args.scheduler_epochs is not None[m
+[32m+[m[32m        else args.epochs[m
+[32m+[m[32m    )[m
+[32m+[m[32m    scheduler = CosineAnnealingLR([m
+[32m+[m[32m        optimizer,[m
+[32m+[m[32m        T_max=max(1, scheduler_epochs),[m
+[32m+[m[32m        eta_min=args.lr * 0.01,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    class_weights = compute_class_weights([m
+[32m+[m[32m        [label for _, label in train_samples],[m
+[32m+[m[32m        len(class_names),[m
+[32m+[m[32m        args.class_weight,[m
+[32m+[m[32m    )[m
+     if class_weights is not None:[m
+         class_weights = class_weights.to(device)[m
+[31m-        print(f"Class weights: {[round(float(x), 4) for x in class_weights.cpu()]}")[m
+[31m-    criterion = nn.CrossEntropyLoss(weight=class_weights, label_smoothing=args.label_smoothing)[m
+[31m-    amp_enabled = device.type == "cuda" and not args.no_amp[m
+[31m-    scaler = make_grad_scaler(device, amp_enabled)[m
+[32m+[m[32m        print([m
+[32m+[m[32m            "Class weights: "[m
+[32m+[m[32m            f"{[round(float(x), 4) for x in class_weights.cpu()]}"[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    criterion = nn.CrossEntropyLoss([m
+[32m+[m[32m        weight=class_weights,[m
+[32m+[m[32m        label_smoothing=args.label_smoothing,[m
+[32m+[m[32m    )[m
+ [m
+[31m-    save_json(vars(args), output_dir / "config.json")[m
+[31m-    save_json({"class_names": class_names}, output_dir / "classes.json")[m
+[31m-    print(f"Trainable parameters: {count_trainable_parameters(model):,}")[m
+[31m-    print(f"Train/validation: {len(train_samples)}/{len(val_samples)}")[m
+[32m+[m[32m    amp_enabled = ([m
+[32m+[m[32m        device.type == "cuda"[m
+[32m+[m[32m        and not args.no_amp[m
+[32m+[m[32m    )[m
+[32m+[m[32m    scaler = make_grad_scaler([m
+[32m+[m[32m        device,[m
+[32m+[m[32m        amp_enabled,[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    save_json([m
+[32m+[m[32m        vars(args),[m
+[32m+[m[32m        output_dir / "config.json",[m
+[32m+[m[32m    )[m
+[32m+[m[32m    save_json([m
+[32m+[m[32m        {"class_names": class_names},[m
+[32m+[m[32m        output_dir / "classes.json",[m
+[32m+[m[32m    )[m
+[32m+[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"Trainable parameters: "[m
+[32m+[m[32m        f"{count_trainable_parameters(model):,}"[m
+[32m+[m[32m    )[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"Train/validation: "[m
+[32m+[m[32m        f"{len(train_samples)}/{len(val_samples)}"[m
+[32m+[m[32m    )[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"Learning rate: {args.lr:.2e}"[m
+[32m+[m[32m    )[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"Scheduler period: {scheduler_epochs} epoch(s)"[m
+[32m+[m[32m    )[m
+ [m
+     history_path = output_dir / "history.csv"[m
+[31m-    best_f1, best_epoch, epochs_without_improvement = -1.0, 0, 0[m
+[32m+[m[32m    best_f1 = -1.0[m
+[32m+[m[32m    best_epoch = -1[m
+[32m+[m[32m    epochs_without_improvement = 0[m
+     start = time.perf_counter()[m
+[31m-    with history_path.open("w", encoding="utf-8", newline="") as f:[m
+[31m-        writer = csv.writer(f)[m
+[31m-        writer.writerow(["epoch", "lr", "train_loss", "val_loss", "val_accuracy", "val_macro_f1"])[m
+[32m+[m
+[32m+[m[32m    with history_path.open([m
+[32m+[m[32m        "w",[m
+[32m+[m[32m        encoding="utf-8",[m
+[32m+[m[32m        newline="",[m
+[32m+[m[32m    ) as file:[m
+[32m+[m[32m        writer = csv.writer(file)[m
+[32m+[m[32m        writer.writerow([m
+[32m+[m[32m            [[m
+[32m+[m[32m                "epoch",[m
+[32m+[m[32m                "lr",[m
+[32m+[m[32m                "train_loss",[m
+[32m+[m[32m                "val_loss",[m
+[32m+[m[32m                "val_accuracy",[m
+[32m+[m[32m                "val_macro_f1",[m
+[32m+[m[32m            ][m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m        # For fine-tuning, evaluate and save the unmodified source model as[m
+[32m+[m[32m        # epoch 0. This prevents fine-tuning from silently replacing a better[m
+[32m+[m[32m        # initial model.[m
+[32m+[m[32m        if args.init_checkpoint is not None and val_loader is not None:[m
+[32m+[m[32m            initial_val_loss, initial_metrics = evaluate([m
+[32m+[m[32m                ema.module,[m
+[32m+[m[32m                val_loader,[m
+[32m+[m[32m                criterion,[m
+[32m+[m[32m                device,[m
+[32m+[m[32m                amp_enabled,[m
+[32m+[m[32m                len(class_names),[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            writer.writerow([m
+[32m+[m[32m                [[m
+[32m+[m[32m                    0,[m
+[32m+[m[32m                    optimizer.param_groups[0]["lr"],[m
+[32m+[m[32m                    "",[m
+[32m+[m[32m                    initial_val_loss,[m
+[32m+[m[32m                    initial_metrics.accuracy,[m
+[32m+[m[32m                    initial_metrics.macro_f1,[m
+[32m+[m[32m                ][m
+[32m+[m[32m            )[m
+[32m+[m[32m            file.flush()[m
+[32m+[m
+[32m+[m[32m            save_checkpoint([m
+[32m+[m[32m                output_dir / "initial.pt",[m
+[32m+[m[32m                ema.module,[m
+[32m+[m[32m                args,[m
+[32m+[m[32m                class_names,[m
+[32m+[m[32m                0,[m
+[32m+[m[32m                initial_metrics,[m
+[32m+[m[32m            )[m
+[32m+[m[32m            save_json([m
+[32m+[m[32m                initial_metrics.to_dict(class_names),[m
+[32m+[m[32m                output_dir / "initial_metrics.json",[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            best_f1 = initial_metrics.macro_f1[m
+[32m+[m[32m            best_epoch = 0[m
+[32m+[m
+[32m+[m[32m            save_checkpoint([m
+[32m+[m[32m                output_dir / "best.pt",[m
+[32m+[m[32m                ema.module,[m
+[32m+[m[32m                args,[m
+[32m+[m[32m                class_names,[m
+[32m+[m[32m                0,[m
+[32m+[m[32m                initial_metrics,[m
+[32m+[m[32m            )[m
+[32m+[m[32m            save_json([m
+[32m+[m[32m                initial_metrics.to_dict(class_names),[m
+[32m+[m[32m                output_dir / "best_metrics.json",[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            print([m
+[32m+[m[32m                "Epoch 000 initial: "[m
+[32m+[m[32m                f"val_loss={initial_val_loss:.5f}, "[m
+[32m+[m[32m                f"acc={initial_metrics.accuracy:.5f}, "[m
+[32m+[m[32m                f"macro_f1={initial_metrics.macro_f1:.5f}"[m
+[32m+[m[32m            )[m
+[32m+[m
+         for epoch in range(1, args.epochs + 1):[m
+             train_loss = train_one_epoch([m
+[31m-                model, ema, train_loader, criterion, optimizer, scaler, device, amp_enabled, args.mixup_alpha[m
+[32m+[m[32m                model,[m
+[32m+[m[32m                ema,[m
+[32m+[m[32m                train_loader,[m
+[32m+[m[32m                criterion,[m
+[32m+[m[32m                optimizer,[m
+[32m+[m[32m                scaler,[m
+[32m+[m[32m                device,[m
+[32m+[m[32m                amp_enabled,[m
+[32m+[m[32m                args.mixup_alpha,[m
+             )[m
+[32m+[m
+             scheduler.step()[m
+             lr = optimizer.param_groups[0]["lr"][m
+ [m
+             if val_loader is None:[m
+[31m-                save_checkpoint(output_dir / "final.pt", ema.module, args, class_names, epoch)[m
+[31m-                writer.writerow([epoch, lr, train_loss, "", "", ""])[m
+[31m-                f.flush()[m
+[31m-                print(f"Epoch {epoch:03d}/{args.epochs}: train_loss={train_loss:.5f}, lr={lr:.2e}")[m
+[32m+[m[32m                save_checkpoint([m
+[32m+[m[32m                    output_dir / "final.pt",[m
+[32m+[m[32m                    ema.module,[m
+[32m+[m[32m                    args,[m
+[32m+[m[32m                    class_names,[m
+[32m+[m[32m                    epoch,[m
+[32m+[m[32m                )[m
+[32m+[m
+[32m+[m[32m                if args.save_every_epoch:[m
+[32m+[m[32m                    save_checkpoint([m
+[32m+[m[32m                        output_dir / f"epoch_{epoch:03d}.pt",[m
+[32m+[m[32m                        ema.module,[m
+[32m+[m[32m                        args,[m
+[32m+[m[32m                        class_names,[m
+[32m+[m[32m                        epoch,[m
+[32m+[m[32m                    )[m
+[32m+[m
+[32m+[m[32m                writer.writerow([m
+[32m+[m[32m                    [epoch, lr, train_loss, "", "", ""][m
+[32m+[m[32m                )[m
+[32m+[m[32m                file.flush()[m
+[32m+[m
+[32m+[m[32m                print([m
+[32m+[m[32m                    f"Epoch {epoch:03d}/{args.epochs}: "[m
+[32m+[m[32m                    f"train_loss={train_loss:.5f}, "[m
+[32m+[m[32m                    f"lr={lr:.2e}"[m
+[32m+[m[32m                )[m
+                 continue[m
+ [m
+[31m-            val_loss, metrics = evaluate(ema.module, val_loader, criterion, device, amp_enabled, len(class_names))[m
+[31m-            writer.writerow([epoch, lr, train_loss, val_loss, metrics.accuracy, metrics.macro_f1])[m
+[31m-            f.flush()[m
+[31m-            save_checkpoint(output_dir / "last.pt", ema.module, args, class_names, epoch, metrics)[m
+[32m+[m[32m            val_loss, metrics = evaluate([m
+[32m+[m[32m                ema.module,[m
+[32m+[m[32m                val_loader,[m
+[32m+[m[32m                criterion,[m
+[32m+[m[32m                device,[m
+[32m+[m[32m                amp_enabled,[m
+[32m+[m[32m                len(class_names),[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            writer.writerow([m
+[32m+[m[32m                [[m
+[32m+[m[32m                    epoch,[m
+[32m+[m[32m                    lr,[m
+[32m+[m[32m                    train_loss,[m
+[32m+[m[32m                    val_loss,[m
+[32m+[m[32m                    metrics.accuracy,[m
+[32m+[m[32m                    metrics.macro_f1,[m
+[32m+[m[32m                ][m
+[32m+[m[32m            )[m
+[32m+[m[32m            file.flush()[m
+[32m+[m
+[32m+[m[32m            save_checkpoint([m
+[32m+[m[32m                output_dir / "last.pt",[m
+[32m+[m[32m                ema.module,[m
+[32m+[m[32m                args,[m
+[32m+[m[32m                class_names,[m
+[32m+[m[32m                epoch,[m
+[32m+[m[32m                metrics,[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            if args.save_every_epoch:[m
+[32m+[m[32m                save_checkpoint([m
+[32m+[m[32m                    output_dir / f"epoch_{epoch:03d}.pt",[m
+[32m+[m[32m                    ema.module,[m
+[32m+[m[32m                    args,[m
+[32m+[m[32m                    class_names,[m
+[32m+[m[32m                    epoch,[m
+[32m+[m[32m                    metrics,[m
+[32m+[m[32m                )[m
+[32m+[m
+             print([m
+[31m-                f"Epoch {epoch:03d}/{args.epochs}: train_loss={train_loss:.5f}, "[m
+[31m-                f"val_loss={val_loss:.5f}, acc={metrics.accuracy:.5f}, macro_f1={metrics.macro_f1:.5f}"[m
+[32m+[m[32m                f"Epoch {epoch:03d}/{args.epochs}: "[m
+[32m+[m[32m                f"train_loss={train_loss:.5f}, "[m
+[32m+[m[32m                f"val_loss={val_loss:.5f}, "[m
+[32m+[m[32m                f"acc={metrics.accuracy:.5f}, "[m
+[32m+[m[32m                f"macro_f1={metrics.macro_f1:.5f}, "[m
+[32m+[m[32m                f"lr={lr:.2e}"[m
+             )[m
+ [m
+             if metrics.macro_f1 > best_f1 + 1e-6:[m
+                 best_f1 = metrics.macro_f1[m
+                 best_epoch = epoch[m
+                 epochs_without_improvement = 0[m
+[31m-                save_checkpoint(output_dir / "best.pt", ema.module, args, class_names, epoch, metrics)[m
+[31m-                save_json(metrics.to_dict(class_names), output_dir / "best_metrics.json")[m
+[32m+[m
+[32m+[m[32m                save_checkpoint([m
+[32m+[m[32m                    output_dir / "best.pt",[m
+[32m+[m[32m                    ema.module,[m
+[32m+[m[32m                    args,[m
+[32m+[m[32m                    class_names,[m
+[32m+[m[32m                    epoch,[m
+[32m+[m[32m                    metrics,[m
+[32m+[m[32m                )[m
+[32m+[m[32m                save_json([m
+[32m+[m[32m                    metrics.to_dict(class_names),[m
+[32m+[m[32m                    output_dir / "best_metrics.json",[m
+[32m+[m[32m                )[m
+             else:[m
+                 epochs_without_improvement += 1[m
+[31m-                if args.patience > 0 and epochs_without_improvement >= args.patience:[m
+[31m-                    print(f"Early stopping: no macro-F1 improvement for {args.patience} epochs.")[m
+[32m+[m
+[32m+[m[32m                if ([m
+[32m+[m[32m                    args.patience > 0[m
+[32m+[m[32m                    and epochs_without_improvement >= args.patience[m
+[32m+[m[32m                ):[m
+[32m+[m[32m                    print([m
+[32m+[m[32m                        "Early stopping: no macro-F1 improvement "[m
+[32m+[m[32m                        f"for {args.patience} epoch(s)."[m
+[32m+[m[32m                    )[m
+                     break[m
+ [m
+     elapsed = time.perf_counter() - start[m
+[32m+[m
+     if val_loader is None:[m
+[31m-        print(f"Full-data training complete. Final checkpoint: {output_dir / 'final.pt'}")[m
+[32m+[m[32m        print([m
+[32m+[m[32m            "Full-data training complete. "[m
+[32m+[m[32m            f"Final checkpoint: {output_dir / 'final.pt'}"[m
+[32m+[m[32m        )[m
+     else:[m
+[31m-        print(f"Best validation macro-F1: {best_f1:.6f} at epoch {best_epoch}")[m
+[31m-        print(f"Best checkpoint: {output_dir / 'best.pt'}")[m
+[31m-    print(f"Elapsed: {elapsed / 60:.2f} min")[m
+[32m+[m[32m        print([m
+[32m+[m[32m            f"Best validation macro-F1: "[m
+[32m+[m[32m            f"{best_f1:.6f} at epoch {best_epoch}"[m
+[32m+[m[32m        )[m
+[32m+[m[32m        print([m
+[32m+[m[32m            f"Best checkpoint: {output_dir / 'best.pt'}"[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m    print([m
+[32m+[m[32m        f"Elapsed: {elapsed / 60:.2f} min"[m
+[32m+[m[32m    )[m
+ [m
+ [m
+ if __name__ == "__main__":[m

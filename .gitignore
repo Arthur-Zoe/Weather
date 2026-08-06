@@ -18,7 +18,7 @@ conda-meta/
 *.pem
 
 # 数据集
-data/archive/
+data/train/
 data/raw/
 datasets/
 
@@ -49,3 +49,11 @@ tensorboard/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 比赛数据，不上传 GitHub
+data/train/
+data/external_test/
+*.zip
+
+# 本地生成的提交目录和临时文件
+results/
